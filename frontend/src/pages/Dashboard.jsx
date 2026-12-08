@@ -8,7 +8,7 @@ import {
   getDashboardDonations,
 } from "../services/api";
 
-function Dashboard() {
+function Dashboard({ currentPage, onNavigate }) {
   const [dashboard, setDashboard] = useState(null);
   const [donations, setDonations] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -118,7 +118,10 @@ function Dashboard() {
   return (
     <div className="app">
       {/* Reusable Sidebar */}
-      <Sidebar />
+      <Sidebar 
+       currentPage={currentPage}
+       onNavigate={onNavigate}
+      />
 
       {/* Main Content */}
       <main className="main-content">

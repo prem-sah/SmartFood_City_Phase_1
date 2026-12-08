@@ -4,6 +4,7 @@ from typing import Optional
 from pydantic import BaseModel, EmailStr
 
 
+
 class DonorCreate(BaseModel):
     name: str
     email: EmailStr
@@ -11,7 +12,18 @@ class DonorCreate(BaseModel):
 
     organization_name: str
     organization_type: str
+    address: str
+    latitude: float
+    longitude: float
 
+
+class DonorUpdate(BaseModel):
+    name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = None
+
+    organization_name: Optional[str] = None
+    organization_type: Optional[str] = None
     address: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
