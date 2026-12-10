@@ -91,7 +91,8 @@ class FoodDonationCreate(BaseModel):
     available_until: datetime
 
     storage_condition: Optional[str] = None
-
+class FoodDonationUpdate(FoodDonationCreate):
+    pass
 
 class FoodDonationResponse(BaseModel):
     id: int
