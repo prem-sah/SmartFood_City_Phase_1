@@ -1,54 +1,87 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "../App.css";
 import Sidebar from "../components/Sidebar";
 
 const API_BASE_URL = "http://127.0.0.1:8000";
+
+const DELIVERY_STATUSES = [
+  "assigned",
+  "picked_up",
+  "in_transit",
+  "delivered",
+  "completed",
+  "cancelled",
+];
 
 function Deliveries({ currentPage, onNavigate }) {
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [updatingId, setUpdatingId] = useState(null);
+  const [updateMessage, setUpdateMessage] = useState("");
+
+  const loadAssignments = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/assignments/`);
+
+      if (!response.ok) {
+        throw new Error("Failed to load assignments");
+      }
+
+      const data = await response.json();
+
+      setAssignments(Array.isArray(data) ? data : []);
+      setError("");
+    } catch (err) {
+      console.error("Deliveries API error:", err);
+      setError("Unable to load deliveries. Check that FastAPI is running.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const timer = setTimeout(() => {
+      loadAssignments();
+    }, 0);
 
-    async function loadAssignments() {
-      try {
-        const response = await fetch(`${API_BASE_URL}/assignments/`);
+    return () => clearTimeout(timer);
+  }, [loadAssignments]);
 
-        if (!response.ok) {
-          throw new Error("Failed to load assignments");
+  async function updateDeliveryStatus(assignmentId, newStatus) {
+    setUpdatingId(assignmentId);
+    setUpdateMessage("");
+    setError("");
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/assignments/${assignmentId}/status?status=${encodeURIComponent(newStatus)}`,
+        {
+          method: "PATCH",
         }
+      );
 
-        const data = await response.json();
-
-        if (!cancelled) {
-          setAssignments(Array.isArray(data) ? data : []);
-          setError("");
-        }
-      } catch (err) {
-        console.error("Deliveries API error:", err);
-
-        if (!cancelled) {
-          setError(
-            "Unable to load deliveries. Check that FastAPI is running."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(
+          errorData.detail || "Failed to update delivery status"
+        );
       }
+
+      await loadAssignments();
+
+      setUpdateMessage(
+        `Assignment #${assignmentId} updated successfully.`
+      );
+    } catch (err) {
+      console.error("Status update error:", err);
+      setError(err.message || "Unable to update delivery status.");
+    } finally {
+      setUpdatingId(null);
     }
-
-    loadAssignments();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  }
 
   function formatDate(value) {
     if (!value) return "—";
@@ -60,51 +93,40 @@ function Deliveries({ currentPage, onNavigate }) {
       : date.toLocaleString();
   }
 
-  function getStatusStyle(status) {
-    const normalized = (status || "pending")
-      .toLowerCase()
-      .replaceAll(" ", "_");
+  function formatStatus(status) {
+    return (status || "unknown").replaceAll("_", " ");
+  }
 
+  function getStatusStyle(status) {
     const styles = {
-      completed: {
-        background: "#dcfce7",
-        color: "#166534",
-      },
-      in_transit: {
-        background: "#dbeafe",
-        color: "#1d4ed8",
-      },
-      picked_up: {
-        background: "#ede9fe",
-        color: "#6d28d9",
-      },
-      pending: {
-        background: "#fef3c7",
-        color: "#92400e",
-      },
+      assigned: { background: "#fef3c7", color: "#92400e" },
+      picked_up: { background: "#ede9fe", color: "#6d28d9" },
+      in_transit: { background: "#dbeafe", color: "#1d4ed8" },
+      delivered: { background: "#cffafe", color: "#155e75" },
+      completed: { background: "#dcfce7", color: "#166534" },
+      cancelled: { background: "#fee2e2", color: "#991b1b" },
     };
 
     return {
-      ...(styles[normalized] || {
+      ...(styles[status] || {
         background: "#f1f5f9",
         color: "#475569",
       }),
-      padding: "6px 10px",
+      padding: "7px 11px",
       borderRadius: "999px",
       fontSize: "12px",
       fontWeight: 600,
       whiteSpace: "nowrap",
       display: "inline-block",
+      textTransform: "capitalize",
     };
   }
 
-  // Filter assignments according to the selected status.
   const filteredAssignments = assignments.filter((assignment) => {
-    const status = (assignment.status || "pending")
-      .toLowerCase()
-      .replaceAll(" ", "_");
-
-    return statusFilter === "all" || status === statusFilter;
+    return (
+      statusFilter === "all" ||
+      (assignment.status || "").toLowerCase() === statusFilter
+    );
   });
 
   return (
@@ -122,18 +144,14 @@ function Deliveries({ currentPage, onNavigate }) {
           </div>
         </header>
 
-        <section className="panel">
-          <div className="panel-header">
-            <h2>Food Assignments</h2>
+        <section className="panel deliveries-panel">
+          <div className="panel-header deliveries-header">
+            <div>
+              <h2>Food Assignments</h2>
+              <p>Manage food distribution and delivery status</p>
+            </div>
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "12px",
-                flexWrap: "wrap",
-              }}
-            >
+            <div className="delivery-controls">
               <label htmlFor="delivery-status-filter">
                 Filter:
               </label>
@@ -144,119 +162,142 @@ function Deliveries({ currentPage, onNavigate }) {
                 onChange={(event) =>
                   setStatusFilter(event.target.value)
                 }
-                style={{
-                  padding: "9px 12px",
-                  border: "1px solid #d1d5db",
-                  borderRadius: "8px",
-                  background: "#ffffff",
-                  color: "#374151",
-                  cursor: "pointer",
-                }}
               >
                 <option value="all">All Statuses</option>
-                <option value="pending">Pending</option>
-                <option value="picked_up">Picked Up</option>
-                <option value="in_transit">In Transit</option>
-                <option value="completed">Completed</option>
+
+                {DELIVERY_STATUSES.map((status) => (
+                  <option key={status} value={status}>
+                    {formatStatus(status)}
+                  </option>
+                ))}
               </select>
 
-              <span>
-                {filteredAssignments.length}{" "}
-                {filteredAssignments.length === 1
-                  ? "assignment"
-                  : "assignments"}
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  loadAssignments();
+                }}
+              >
+                Refresh
+              </button>
+
+              <span className="delivery-count">
+                {filteredAssignments.length} assignments
               </span>
             </div>
           </div>
 
+          {updateMessage && (
+            <p className="delivery-success" role="status">
+              {updateMessage}
+            </p>
+          )}
+
           {loading ? (
-            <p>Loading deliveries...</p>
+            <p className="delivery-message">
+              Loading deliveries...
+            </p>
           ) : error ? (
-            <p role="alert">{error}</p>
+            <p className="delivery-error" role="alert">
+              {error}
+            </p>
           ) : filteredAssignments.length === 0 ? (
-            <p style={{ padding: "12px" }}>
+            <p className="delivery-message">
               {assignments.length === 0
                 ? "No delivery assignments available."
                 : "No deliveries found for this status."}
             </p>
           ) : (
-            <div
-              style={{
-                width: "100%",
-                maxWidth: "100%",
-                overflowX: "auto",
-                WebkitOverflowScrolling: "touch",
-              }}
-            >
-              <table
-                style={{
-                  width: "100%",
-                  minWidth: "950px",
-                  borderCollapse: "collapse",
-                  textAlign: "left",
-                }}
-              >
+            <div className="deliveries-table-wrapper">
+              <table className="deliveries-table">
                 <thead>
                   <tr>
-                    <th style={{ padding: "12px" }}>Assignment</th>
-                    <th style={{ padding: "12px" }}>Donation ID</th>
-                    <th style={{ padding: "12px" }}>Receiver ID</th>
-                    <th style={{ padding: "12px" }}>Volunteer ID</th>
-                    <th style={{ padding: "12px" }}>Pickup Time</th>
-                    <th style={{ padding: "12px" }}>Delivery Time</th>
-                    <th style={{ padding: "12px" }}>Status</th>
+                    <th>Assignment</th>
+                    <th>Food Details</th>
+                    <th>Donor Organization</th>
+                    <th>Receiver Organization</th>
+                    <th>Volunteer</th>
+                    <th>Pickup Time</th>
+                    <th>Delivery Time</th>
+                    <th>Status</th>
+                    <th>Update Status</th>
                   </tr>
                 </thead>
 
                 <tbody>
                   {filteredAssignments.map((assignment) => (
                     <tr key={assignment.id}>
-                      <td style={{ padding: "12px" }}>
-                        {assignment.id}
+                      <td className="assignment-id">
+                        #{assignment.id}
                       </td>
 
-                      <td style={{ padding: "12px" }}>
-                        {assignment.donation_id ?? "—"}
+                      <td>
+                        <div className="delivery-food-name">
+                          {assignment.food_name || "Unknown Food"}
+                        </div>
+
+                        <div className="delivery-subtext">
+                          {assignment.food_type || "—"}
+                        </div>
+
+                        <div className="delivery-subtext">
+                          {assignment.quantity_kg ?? "—"} kg
+                          {" | "}
+                          {assignment.estimated_meals ?? "—"} meals
+                        </div>
                       </td>
 
-                      <td style={{ padding: "12px" }}>
-                        {assignment.receiver_id ?? "—"}
+                      <td>
+                        {assignment.donor_organization || "—"}
                       </td>
 
-                      <td style={{ padding: "12px" }}>
-                        {assignment.volunteer_id ?? "—"}
+                      <td>
+                        {assignment.receiver_organization || "—"}
                       </td>
 
-                      <td
-                        style={{
-                          padding: "12px",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                      <td>
+                        {assignment.volunteer_name || "—"}
+                      </td>
+
+                      <td className="delivery-date">
                         {formatDate(assignment.pickup_time)}
                       </td>
 
-                      <td
-                        style={{
-                          padding: "12px",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                      <td className="delivery-date">
                         {formatDate(assignment.delivery_time)}
                       </td>
 
-                      <td
-                        style={{
-                          padding: "12px",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                      <td>
                         <span style={getStatusStyle(assignment.status)}>
-                          {(assignment.status || "pending").replaceAll(
-                            "_",
-                            " "
-                          )}
+                          {formatStatus(assignment.status)}
                         </span>
+                      </td>
+
+                      <td>
+                        <select
+                          className="delivery-status-select"
+                          value={assignment.status || "assigned"}
+                          disabled={updatingId === assignment.id}
+                          onChange={(event) =>
+                            updateDeliveryStatus(
+                              assignment.id,
+                              event.target.value
+                            )
+                          }
+                        >
+                          {DELIVERY_STATUSES.map((status) => (
+                            <option key={status} value={status}>
+                              {formatStatus(status)}
+                            </option>
+                          ))}
+                        </select>
+
+                        {updatingId === assignment.id && (
+                          <span className="delivery-updating">
+                            Updating...
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}

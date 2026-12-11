@@ -1,55 +1,196 @@
 
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  lazy,
+  Suspense,
+} from "react";
+
 import "../App.css";
+
 import Sidebar from "../components/Sidebar";
+import DashboardChartsSkeleton from "../components/DashboardChartsSkeleton";
 
 import {
   getDashboardSummary,
   getDashboardDonations,
 } from "../services/api";
 
+// Load chart code only when the Dashboard component needs it.
+const DashboardCharts = lazy(
+  () => import("../components/DashboardCharts")
+);
+
 function Dashboard({ currentPage, onNavigate }) {
   const [dashboard, setDashboard] = useState(null);
   const [donations, setDonations] = useState([]);
+
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
+  // Prevent overlapping API requests.
+  const requestInProgress = useRef(false);
 
-    async function loadDashboard() {
-      try {
-        const [summaryData, donationsData] = await Promise.all([
-          getDashboardSummary(),
-          getDashboardDonations(),
-        ]);
+  // =====================================
+  // LOAD DASHBOARD DATA
+  // =====================================
 
-        if (!cancelled) {
-          setDashboard(summaryData);
-          setDonations(
-            Array.isArray(donationsData) ? donationsData : []
-          );
-          setError("");
-        }
-      } catch (err) {
-        console.error("Dashboard API error:", err);
-
-        if (!cancelled) {
-          setError("Unable to load SmartFood City dashboard.");
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
+  const loadDashboard = useCallback(async (showRefresh = false) => {
+    if (requestInProgress.current) {
+      return;
     }
 
-    loadDashboard();
+    requestInProgress.current = true;
+
+    if (showRefresh) {
+      setRefreshing(true);
+    }
+
+    try {
+      const results = await Promise.allSettled([
+        getDashboardSummary(),
+        getDashboardDonations(),
+      ]);
+
+      const summaryResult = results[0];
+      const donationsResult = results[1];
+
+      if (summaryResult.status === "rejected") {
+        throw summaryResult.reason;
+      }
+
+      setDashboard(summaryResult.value);
+
+      if (donationsResult.status === "fulfilled") {
+        const donationData = donationsResult.value;
+
+        setDonations(
+          Array.isArray(donationData) ? donationData : []
+        );
+
+        setError("");
+      } else {
+        console.error(
+          "Failed to load donations:",
+          donationsResult.reason
+        );
+
+        setError(
+          "Dashboard loaded, but recent donation data could not be loaded."
+        );
+      }
+    } catch (err) {
+      console.error("Dashboard API error:", err);
+
+      setError(
+        "Unable to load dashboard data. Please check your backend."
+      );
+    } finally {
+      requestInProgress.current = false;
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  // =====================================
+  // INITIAL LOAD AND AUTO REFRESH
+  // =====================================
+
+  useEffect(() => {
+    const initialTimer = setTimeout(() => {
+      loadDashboard();
+    }, 0);
+
+    // Refresh dashboard every 60 seconds.
+    const interval = setInterval(() => {
+      loadDashboard();
+    }, 60000);
 
     return () => {
-      cancelled = true;
+      clearTimeout(initialTimer);
+      clearInterval(interval);
     };
-  }, []);
+  }, [loadDashboard]);
+
+  // =====================================
+  // DASHBOARD VALUES
+  // =====================================
+
+  const totalDonors =
+    dashboard?.donors?.total ?? 0;
+
+  const totalReceivers =
+    dashboard?.receivers?.total ?? 0;
+
+  const totalVolunteers =
+    dashboard?.volunteers?.total ?? 0;
+
+  const totalDonations =
+    dashboard?.food_donations?.total ?? donations.length;
+
+  const activeDeliveries =
+    dashboard?.deliveries?.active ?? 0;
+
+  const completedDeliveries =
+    dashboard?.deliveries?.completed ?? 0;
+
+  const totalAssignments =
+    dashboard?.deliveries?.total_assignments ?? 0;
+
+  const foodSaved =
+    Number(dashboard?.impact?.food_saved_kg ?? 0);
+
+  const mealsAvailable =
+    Number(dashboard?.impact?.meals_available ?? 0);
+
+  const approvedDonations =
+    dashboard?.food_donations?.safety_approved ?? 0;
+
+  const availableReceivers =
+    dashboard?.receivers?.approved ?? 0;
+
+  const availableVolunteers =
+    dashboard?.volunteers?.available ?? 0;
+
+  const availableDonations =
+    dashboard?.food_donations?.available ?? 0;
+
+  // =====================================
+  // PERFORMANCE PERCENTAGES
+  // =====================================
+
+  const completionPercentage =
+    totalAssignments > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (completedDeliveries / totalAssignments) * 100
+          )
+        )
+      : 0;
+
+  const safetyPercentage =
+    totalDonations > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (approvedDonations / totalDonations) * 100
+          )
+        )
+      : 0;
+
+  // =====================================
+  // RECENT DONATIONS
+  // =====================================
+
+  const recentDonations = donations.slice(0, 5);
+
+  // =====================================
+  // LOADING SCREEN
+  // =====================================
 
   if (loading) {
     return (
@@ -59,191 +200,433 @@ function Dashboard({ currentPage, onNavigate }) {
     );
   }
 
-  if (error || !dashboard) {
+  // =====================================
+  // ERROR SCREEN
+  // =====================================
+
+  if (error && !dashboard) {
     return (
-      <div className="error">
-        <h2>SmartFood City</h2>
-        <p>{error || "Dashboard data is unavailable."}</p>
-        <p>Make sure FastAPI is running on port 8000.</p>
-        <button onClick={() => window.location.reload()}>
-          Retry
+      <div className="loading">
+        <p>{error}</p>
+
+        <button
+          className="dashboard-refresh-btn"
+          onClick={() => loadDashboard(true)}
+          disabled={refreshing}
+        >
+          {refreshing ? "Refreshing..." : "Try Again"}
         </button>
       </div>
     );
   }
 
-  const stats = [
-    {
-      icon: "🏢",
-      label: "Total Donors",
-      value: dashboard.donors?.total ?? 0,
-    },
-    {
-      icon: "🏠",
-      label: "Receivers",
-      value: dashboard.receivers?.total ?? 0,
-    },
-    {
-      icon: "🍱",
-      label: "Food Donations",
-      value: dashboard.food_donations?.total ?? 0,
-    },
-    {
-      icon: "🚴",
-      label: "Volunteers",
-      value: dashboard.volunteers?.total ?? 0,
-    },
-    {
-      icon: "🚚",
-      label: "Active Deliveries",
-      value: dashboard.deliveries?.active ?? 0,
-    },
-    {
-      icon: "✅",
-      label: "Completed",
-      value: dashboard.deliveries?.completed ?? 0,
-    },
-    {
-      icon: "⚖️",
-      label: "Food Saved",
-      value: `${dashboard.impact?.food_saved_kg ?? 0} kg`,
-    },
-    {
-      icon: "🍽️",
-      label: "Meals Available",
-      value: dashboard.impact?.meals_available ?? 0,
-    },
-  ];
+  // =====================================
+  // MAIN DASHBOARD
+  // =====================================
 
   return (
     <div className="app">
-      {/* Reusable Sidebar */}
-      <Sidebar 
-       currentPage={currentPage}
-       onNavigate={onNavigate}
+
+      <Sidebar
+        currentPage={currentPage}
+        onNavigate={onNavigate}
       />
 
-      {/* Main Content */}
       <main className="main-content">
-        {/* Header */}
-        <header className="topbar">
-          <div>
-            <h1>Dashboard</h1>
-            <p>SmartFood City overview</p>
+
+        <div className="dashboard-page">
+
+          {/* DASHBOARD HEADER */}
+
+          <div className="dashboard-topbar">
+
+            <div>
+              <h1>Dashboard</h1>
+
+              <p>
+                Welcome to SmartFood City – Food Redistribution
+                Management System.
+              </p>
+            </div>
+
+            <button
+              className="dashboard-refresh-btn"
+              onClick={() => loadDashboard(true)}
+              disabled={refreshing}
+            >
+              {refreshing ? "Refreshing..." : "↻ Refresh"}
+            </button>
+
           </div>
 
-          <button
-            className="notification"
-            type="button"
-            aria-label="Notifications"
-            title="Notifications"
+          {error && (
+            <div className="dashboard-warning">
+              {error}
+            </div>
+          )}
+
+          {/* =====================================
+              STATISTICS CARDS
+          ===================================== */}
+
+          <section className="dashboard-stats">
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">🏢</div>
+
+              <div className="dashboard-stat-info">
+                <span>Total Donors</span>
+                <h2>{totalDonors}</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">🏠</div>
+
+              <div className="dashboard-stat-info">
+                <span>Total Receivers</span>
+                <h2>{totalReceivers}</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">🍱</div>
+
+              <div className="dashboard-stat-info">
+                <span>Food Donations</span>
+                <h2>{totalDonations}</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">🚴</div>
+
+              <div className="dashboard-stat-info">
+                <span>Total Volunteers</span>
+                <h2>{totalVolunteers}</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">🚚</div>
+
+              <div className="dashboard-stat-info">
+                <span>Active Deliveries</span>
+                <h2>{activeDeliveries}</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">✅</div>
+
+              <div className="dashboard-stat-info">
+                <span>Completed Deliveries</span>
+                <h2>{completedDeliveries}</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">⚖️</div>
+
+              <div className="dashboard-stat-info">
+                <span>Food Saved</span>
+                <h2>{foodSaved} kg</h2>
+              </div>
+            </div>
+
+            <div className="dashboard-stat-card">
+              <div className="stat-icon">🍽️</div>
+
+              <div className="dashboard-stat-info">
+                <span>Meals Available</span>
+                <h2>{mealsAvailable}</h2>
+              </div>
+            </div>
+
+          </section>
+
+          {/* =====================================
+              DELIVERY AND FOOD SAFETY OVERVIEW
+          ===================================== */}
+
+          <section className="dashboard-insights">
+
+            {/* DELIVERY PERFORMANCE */}
+
+            <div className="dashboard-insight-panel">
+
+              <div className="panel-header">
+                <h3>Delivery Performance</h3>
+
+                <span className="dashboard-live-label">
+                  Live statistics
+                </span>
+              </div>
+
+              <div className="dashboard-progress-content">
+
+                <h2 className="dashboard-progress-number">
+                  {completionPercentage}% Completion rate
+                </h2>
+
+                <div className="dashboard-progress-track">
+                  <div
+                    className="dashboard-progress-fill"
+                    style={{
+                      width: `${completionPercentage}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="dashboard-progress-details">
+                  <span>
+                    Completed: {completedDeliveries}
+                  </span>
+
+                  <span>
+                    Active: {activeDeliveries}
+                  </span>
+                </div>
+
+              </div>
+
+            </div>
+
+            {/* FOOD SAFETY */}
+
+            <div className="dashboard-insight-panel">
+
+              <div className="panel-header">
+                <h3>Food Safety Overview</h3>
+              </div>
+
+              <div className="dashboard-progress-content">
+
+                <h2 className="dashboard-progress-number">
+                  {safetyPercentage}% Safety-approved donations
+                </h2>
+
+                <div className="dashboard-progress-track">
+                  <div
+                    className="dashboard-progress-fill safety-fill"
+                    style={{
+                      width: `${safetyPercentage}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="dashboard-progress-details">
+                  <span>
+                    Approved: {approvedDonations}
+                  </span>
+
+                  <span>
+                    Total: {totalDonations}
+                  </span>
+                </div>
+
+              </div>
+
+            </div>
+
+          </section>
+
+          {/* =====================================
+              LAZY-LOADED DONATION ANALYTICS
+          ===================================== */}
+
+          <Suspense
+            fallback={<DashboardChartsSkeleton />}
           >
-            🔔
-          </button>
-        </header>
+            <DashboardCharts donations={donations} />
+          </Suspense>
 
-        {/* Statistics */}
-        <section className="stats-grid">
-          {stats.map((stat) => (
-            <div className="stat-card" key={stat.label}>
-              <div className="stat-icon">{stat.icon}</div>
+          {/* =====================================
+              RECENT DONATIONS AND SYSTEM OVERVIEW
+          ===================================== */}
 
-              <div>
-                <p>{stat.label}</p>
-                <h2>{stat.value}</h2>
-              </div>
-            </div>
-          ))}
-        </section>
+          <section className="dashboard-content-grid">
 
-        {/* Recent Activity */}
-        <section className="content-grid">
-          {/* Recent Food Donations */}
-          <div className="panel">
-            <div className="panel-header">
-              <h2>Recent Food Donations</h2>
-              <button type="button">View All</button>
-            </div>
+            {/* RECENT FOOD DONATIONS */}
 
-            {donations.length === 0 ? (
-              <div className="empty-state">
-                No food donations available.
-              </div>
-            ) : (
-              donations.slice(0, 5).map((donation) => (
-                <div
-                  className="donation-row"
-                  key={donation.id}
-                >
-                  <div className="food-icon">🍛</div>
+            <div className="panel dashboard-donations-panel">
 
-                  <div className="food-info">
-                    <strong>{donation.food_name}</strong>
-                    <span>
-                      {donation.donor_name || "Unknown Donor"}
-                    </span>
-                  </div>
-
-                  <div className="food-quantity">
-                    <strong>{donation.quantity_kg} kg</strong>
-                    <span>
-                      {donation.estimated_meals} meals
-                    </span>
-                  </div>
-
-                  <span
-                    className={`status ${
-                      donation.safety_status === "approved"
-                        ? "approved"
-                        : ""
-                    }`}
-                  >
-                    {donation.safety_status || "pending"}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Delivery Status */}
-          <div className="panel">
-            <div className="panel-header">
-              <h2>Delivery Status</h2>
-              <button type="button">View All</button>
-            </div>
-
-            <div className="delivery-status">
-              <div className="status-item">
-                <span className="status-dot completed" />
+              <div className="panel-header">
 
                 <div>
-                  <strong>Completed Deliveries</strong>
-                  <span>
-                    {dashboard.deliveries?.completed ?? 0}{" "}
-                    {(dashboard.deliveries?.completed ?? 0) === 1
-                      ? "delivery"
-                      : "deliveries"}
-                  </span>
+                  <h2>Recent Food Donations</h2>
+
+                  <p className="dashboard-panel-subtitle">
+                    Latest food donations received
+                  </p>
                 </div>
+
               </div>
 
-              <div className="status-item">
-                <span className="status-dot active-dot" />
+              <div className="dashboard-donations-list">
 
-                <div>
-                  <strong>Active Deliveries</strong>
-                  <span>
-                    {dashboard.deliveries?.active ?? 0}{" "}
-                    {(dashboard.deliveries?.active ?? 0) === 1
-                      ? "delivery"
-                      : "deliveries"}
-                  </span>
-                </div>
+                {recentDonations.length > 0 ? (
+
+                  recentDonations.map((donation) => (
+
+                    <div
+                      className="dashboard-donation-row"
+                      key={donation.id}
+                    >
+
+                      <div className="food-info">
+
+                        <div className="food-icon">
+                          🍛
+                        </div>
+
+                        <div>
+                          <strong>
+                            {donation.food_name || "Food Donation"}
+                          </strong>
+
+                          <span>
+                            {donation.donor_name || "Unknown Donor"}
+                          </span>
+
+                          <small>
+                            {donation.food_type || "Other"}
+                          </small>
+                        </div>
+
+                      </div>
+
+                      <div className="food-quantity">
+
+                        <strong>
+                          {donation.quantity_kg ?? 0} kg
+                        </strong>
+
+                        <span>
+                          {donation.estimated_meals ?? 0} meals
+                        </span>
+
+                      </div>
+
+                      <span
+                        className={`dashboard-safety-status ${
+                          donation.safety_status === "approved"
+                            ? "approved"
+                            : "pending"
+                        }`}
+                      >
+                        {donation.safety_status || "pending"}
+                      </span>
+
+                    </div>
+
+                  ))
+
+                ) : (
+
+                  <div className="analytics-empty">
+                    No recent donations found.
+                  </div>
+
+                )}
+
               </div>
+
             </div>
-          </div>
-        </section>
+
+            {/* SYSTEM OVERVIEW */}
+
+            <div className="panel dashboard-overview-panel">
+
+              <div className="panel-header">
+                <h2>System Overview</h2>
+              </div>
+
+              <div className="dashboard-overview-item">
+
+                <div className="overview-icon">
+                  👥
+                </div>
+
+                <div className="overview-text">
+                  <strong>Verified Receivers</strong>
+
+                  <span>
+                    <b>{availableReceivers}</b>
+                    {" "}approved out of{" "}
+                    <b>{totalReceivers}</b>
+                  </span>
+                </div>
+
+              </div>
+
+              <div className="dashboard-overview-item">
+
+                <div className="overview-icon">
+                  🚴
+                </div>
+
+                <div className="overview-text">
+                  <strong>Available Volunteers</strong>
+
+                  <span>
+                    <b>{availableVolunteers}</b>
+                    {" "}available out of{" "}
+                    <b>{totalVolunteers}</b>
+                  </span>
+                </div>
+
+              </div>
+
+              <div className="dashboard-overview-item">
+
+                <div className="overview-icon">
+                  🍱
+                </div>
+
+                <div className="overview-text">
+                  <strong>Available Donations</strong>
+
+                  <span>
+                    <b>{availableDonations}</b>
+                    {" "}available out of{" "}
+                    <b>{totalDonations}</b>
+                  </span>
+                </div>
+
+              </div>
+
+              <div className="dashboard-overview-item">
+
+                <div className="overview-icon">
+                  ❤️
+                </div>
+
+                <div className="overview-text">
+                  <strong>Community Impact</strong>
+
+                  <span>
+                    <b>{foodSaved} kg</b>
+                    {" "}of food recorded as saved
+                  </span>
+                </div>
+
+              </div>
+
+            </div>
+
+          </section>
+
+          {/* DASHBOARD FOOTER */}
+
+          <footer className="dashboard-footer">
+            SmartFood City | Reducing Food Waste, Feeding Communities.
+          </footer>
+
+        </div>
+
       </main>
+
     </div>
   );
 }

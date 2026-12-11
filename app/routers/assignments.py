@@ -1,3 +1,4 @@
+
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,19 +8,93 @@ from app.database import get_db
 from app.models import (
     FoodAssignment,
     FoodDonation,
+    Donor,
     Receiver,
-    Volunteer
+    Volunteer,
+    User
 )
 from app.schemas import (
     FoodAssignmentCreate,
-    FoodAssignmentResponse
+    FoodAssignmentResponse,
+    FoodAssignmentDetailResponse
 )
-
 
 router = APIRouter(
     prefix="/assignments",
     tags=["Food Assignments"]
 )
+
+
+# Helper to fetch assignment details with related names
+def get_assignment_details(db: Session, assignment_id=None):
+    query = (
+        db.query(
+            FoodAssignment,
+            FoodDonation.food_name,
+            FoodDonation.food_type,
+            FoodDonation.quantity_kg,
+            FoodDonation.estimated_meals,
+            Donor.organization_name.label("donor_organization"),
+            Receiver.organization_name.label("receiver_organization"),
+            User.name.label("volunteer_name")
+        )
+        .join(
+            FoodDonation,
+            FoodAssignment.donation_id == FoodDonation.id
+        )
+        .join(
+            Donor,
+            FoodDonation.donor_id == Donor.id
+        )
+        .join(
+            Receiver,
+            FoodAssignment.receiver_id == Receiver.id
+        )
+        .join(
+            Volunteer,
+            FoodAssignment.volunteer_id == Volunteer.id
+        )
+        .join(
+            User,
+            Volunteer.user_id == User.id
+        )
+    )
+
+    if assignment_id is not None:
+        query = query.filter(FoodAssignment.id == assignment_id)
+
+    return query.all()
+
+
+def format_assignment(row):
+    (
+        assignment,
+        food_name,
+        food_type,
+        quantity_kg,
+        estimated_meals,
+        donor_organization,
+        receiver_organization,
+        volunteer_name
+    ) = row
+
+    return FoodAssignmentDetailResponse(
+        id=assignment.id,
+        donation_id=assignment.donation_id,
+        receiver_id=assignment.receiver_id,
+        volunteer_id=assignment.volunteer_id,
+        status=assignment.status,
+        pickup_time=assignment.pickup_time,
+        delivery_time=assignment.delivery_time,
+        created_at=assignment.created_at,
+        food_name=food_name,
+        food_type=food_type,
+        quantity_kg=quantity_kg,
+        estimated_meals=estimated_meals,
+        donor_organization=donor_organization,
+        receiver_organization=receiver_organization,
+        volunteer_name=volunteer_name
+    )
 
 
 @router.post(
@@ -30,7 +105,6 @@ def create_assignment(
     assignment_data: FoodAssignmentCreate,
     db: Session = Depends(get_db)
 ):
-    # Check donation
     donation = (
         db.query(FoodDonation)
         .filter(FoodDonation.id == assignment_data.donation_id)
@@ -43,14 +117,12 @@ def create_assignment(
             detail="Food donation not found"
         )
 
-    # Food must be safety approved
     if donation.safety_status != "approved":
         raise HTTPException(
             status_code=400,
             detail="Food donation must be safety approved"
         )
 
-    # Check receiver
     receiver = (
         db.query(Receiver)
         .filter(Receiver.id == assignment_data.receiver_id)
@@ -63,14 +135,12 @@ def create_assignment(
             detail="Receiver not found"
         )
 
-    # Receiver must be verified
     if receiver.verification_status != "approved":
         raise HTTPException(
             status_code=400,
             detail="Receiver must be approved before assignment"
         )
 
-    # Check volunteer
     volunteer = (
         db.query(Volunteer)
         .filter(Volunteer.id == assignment_data.volunteer_id)
@@ -83,19 +153,16 @@ def create_assignment(
             detail="Volunteer not found"
         )
 
-    # Volunteer must be available
     if volunteer.availability != "available":
         raise HTTPException(
             status_code=400,
             detail="Volunteer is not available"
         )
 
-    # Prevent duplicate assignment
     existing_assignment = (
         db.query(FoodAssignment)
         .filter(
-            FoodAssignment.donation_id
-            == assignment_data.donation_id
+            FoodAssignment.donation_id == assignment_data.donation_id
         )
         .first()
     )
@@ -106,7 +173,6 @@ def create_assignment(
             detail="This food donation is already assigned"
         )
 
-    # Create assignment
     assignment = FoodAssignment(
         donation_id=assignment_data.donation_id,
         receiver_id=assignment_data.receiver_id,
@@ -115,8 +181,6 @@ def create_assignment(
     )
 
     db.add(assignment)
-
-    # Mark volunteer as busy
     volunteer.availability = "busy"
 
     db.commit()
@@ -125,39 +189,43 @@ def create_assignment(
     return assignment
 
 
+# Get all assignments with complete details
 @router.get(
     "/",
-    response_model=list[FoodAssignmentResponse]
+    response_model=list[FoodAssignmentDetailResponse]
 )
 def get_assignments(
     db: Session = Depends(get_db)
 ):
-    return db.query(FoodAssignment).all()
+    rows = get_assignment_details(db)
+
+    return [
+        format_assignment(row)
+        for row in rows
+    ]
 
 
+# Get one assignment with complete details
 @router.get(
     "/{assignment_id}",
-    response_model=FoodAssignmentResponse
+    response_model=FoodAssignmentDetailResponse
 )
 def get_assignment(
     assignment_id: int,
     db: Session = Depends(get_db)
 ):
-    assignment = (
-        db.query(FoodAssignment)
-        .filter(FoodAssignment.id == assignment_id)
-        .first()
-    )
+    rows = get_assignment_details(db, assignment_id)
 
-    if not assignment:
+    if not rows:
         raise HTTPException(
             status_code=404,
             detail="Assignment not found"
         )
 
-    return assignment
+    return format_assignment(rows[0])
 
 
+# Update assignment delivery status
 @router.patch(
     "/{assignment_id}/status",
     response_model=FoodAssignmentResponse
@@ -202,7 +270,6 @@ def update_assignment_status(
     if status in ["delivered", "completed"]:
         assignment.delivery_time = datetime.utcnow()
 
-    # Make volunteer available again after completion/cancellation
     if status in ["completed", "cancelled"]:
         volunteer = (
             db.query(Volunteer)

@@ -36,16 +36,20 @@ function Donors({ currentPage, onNavigate }) {
       const data = await getDonors();
       setDonors(Array.isArray(data) ? data : []);
       setError("");
-    } catch (err) {
+    } catch {
       setError("Unable to load donors. Please check the backend.");
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
+useEffect(() => {
+  const timer = setTimeout(() => {
     loadDonors();
-  }, [loadDonors]);
+  }, 0);
+
+  return () => clearTimeout(timer);
+}, [loadDonors]);
 
   function handleChange(event) {
     const { name, value } = event.target;

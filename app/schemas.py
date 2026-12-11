@@ -1,8 +1,6 @@
 from datetime import datetime
 from typing import Optional
-
 from pydantic import BaseModel, EmailStr
-
 
 
 class DonorCreate(BaseModel):
@@ -173,3 +171,13 @@ class FoodAssignmentResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class FoodAssignmentDetailResponse(FoodAssignmentResponse):
+    food_name: str
+    food_type: str
+    quantity_kg: float
+    estimated_meals: int
+    donor_organization: str
+    receiver_organization: str
+    volunteer_name: str

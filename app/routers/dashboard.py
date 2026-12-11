@@ -1,14 +1,15 @@
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from app.database import get_db
-from app.models import FoodDonation, Donor
 from app.models import (
     Donor,
     Receiver,
     Volunteer,
     FoodDonation,
-    FoodAssignment
+    FoodAssignment,
 )
 
 router = APIRouter(
@@ -17,8 +18,68 @@ router = APIRouter(
 )
 
 
+def get_impact_totals(db: Session):
+    """
+    Calculate donated food separately from food
+    that has been successfully redistributed.
+    """
+
+    # All completed assignments, with duplicate donation
+    # IDs removed so a donation is not counted twice.
+    completed_donation_ids = (
+        db.query(FoodAssignment.donation_id)
+        .filter(FoodAssignment.status == "completed")
+        .distinct()
+        .subquery()
+    )
+
+    # Total quantity and meals from all donations.
+    donated_kg = (
+        db.query(func.coalesce(func.sum(FoodDonation.quantity_kg), 0))
+        .scalar()
+    )
+
+    meals_available = (
+        db.query(
+            func.coalesce(func.sum(FoodDonation.estimated_meals), 0)
+        )
+        .scalar()
+    )
+
+    # Quantity and meals from donations with completed deliveries.
+    saved_kg = (
+        db.query(func.coalesce(func.sum(FoodDonation.quantity_kg), 0))
+        .filter(
+            FoodDonation.id.in_(
+                db.query(completed_donation_ids.c.donation_id)
+            )
+        )
+        .scalar()
+    )
+
+    meals_distributed = (
+        db.query(
+            func.coalesce(func.sum(FoodDonation.estimated_meals), 0)
+        )
+        .filter(
+            FoodDonation.id.in_(
+                db.query(completed_donation_ids.c.donation_id)
+            )
+        )
+        .scalar()
+    )
+
+    return {
+        "food_donated_kg": round(float(donated_kg or 0), 2),
+        "food_saved_kg": round(float(saved_kg or 0), 2),
+        "meals_available": int(meals_available or 0),
+        "meals_distributed": int(meals_distributed or 0),
+    }
+
+
 @router.get("/summary")
 def dashboard_summary(db: Session = Depends(get_db)):
+
     total_donors = db.query(Donor).count()
 
     total_receivers = db.query(Receiver).count()
@@ -69,25 +130,7 @@ def dashboard_summary(db: Session = Depends(get_db)):
         .count()
     )
 
-    total_food_kg = (
-        db.query(FoodDonation)
-        .with_entities(FoodDonation.quantity_kg)
-        .all()
-    )
-
-    total_meals = (
-        db.query(FoodDonation)
-        .with_entities(FoodDonation.estimated_meals)
-        .all()
-    )
-
-    food_saved_kg = sum(
-        row[0] for row in total_food_kg if row[0] is not None
-    )
-
-    meals_available = sum(
-        row[0] for row in total_meals if row[0] is not None
-    )
+    impact = get_impact_totals(db)
 
     return {
         "donors": {
@@ -111,30 +154,29 @@ def dashboard_summary(db: Session = Depends(get_db)):
             "active": active_deliveries,
             "completed": completed_deliveries
         },
-        "impact": {
-            "food_saved_kg": round(food_saved_kg, 2),
-            "meals_available": meals_available
-        }
+        "impact": impact
     }
 
 
 @router.get("/donations")
 def dashboard_donations(db: Session = Depends(get_db)):
+
     donations = (
-        db.query(FoodDonation)
+        db.query(
+            FoodDonation,
+            Donor.organization_name
+        )
+        .outerjoin(
+            Donor,
+            Donor.id == FoodDonation.donor_id
+        )
         .order_by(FoodDonation.created_at.desc())
         .all()
     )
 
     result = []
 
-    for donation in donations:
-        donor = (
-            db.query(Donor)
-            .filter(Donor.id == donation.donor_id)
-            .first()
-        )
-
+    for donation, donor_name in donations:
         result.append({
             "id": donation.id,
             "food_name": donation.food_name,
@@ -144,11 +186,7 @@ def dashboard_donations(db: Session = Depends(get_db)):
             "safety_status": donation.safety_status,
             "status": donation.status,
             "available_until": donation.available_until,
-            "donor_name": (
-                donor.organization_name
-                if donor
-                else "Unknown Donor"
-            )
+            "donor_name": donor_name or "Unknown Donor"
         })
 
     return result
@@ -156,7 +194,12 @@ def dashboard_donations(db: Session = Depends(get_db)):
 
 @router.get("/deliveries")
 def dashboard_deliveries(db: Session = Depends(get_db)):
-    assignments = db.query(FoodAssignment).all()
+
+    assignments = (
+        db.query(FoodAssignment)
+        .order_by(FoodAssignment.id.desc())
+        .all()
+    )
 
     return [
         {
@@ -174,19 +217,8 @@ def dashboard_deliveries(db: Session = Depends(get_db)):
 
 @router.get("/impact")
 def dashboard_impact(db: Session = Depends(get_db)):
-    donations = db.query(FoodDonation).all()
 
-    total_food_kg = sum(
-        donation.quantity_kg
-        for donation in donations
-        if donation.quantity_kg is not None
-    )
-
-    total_meals = sum(
-        donation.estimated_meals
-        for donation in donations
-        if donation.estimated_meals is not None
-    )
+    impact = get_impact_totals(db)
 
     completed_deliveries = (
         db.query(FoodAssignment)
@@ -195,7 +227,6 @@ def dashboard_impact(db: Session = Depends(get_db)):
     )
 
     return {
-        "food_saved_kg": round(total_food_kg, 2),
-        "meals_distributed": total_meals,
+        **impact,
         "completed_deliveries": completed_deliveries
     }
